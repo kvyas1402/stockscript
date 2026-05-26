@@ -1,21 +1,11 @@
 {
   "version": 2,
+  "framework": "nextjs",
   "functions": {
     "api/scan.py": {
       "runtime": "@vercel/python@3.0.7",
       "maxDuration": 300,
       "memory": 1024
     }
-  },
-  "routes": [
-    {
-      "src": "/api/scan",
-      "dest": "/api/scan.py",
-      "methods": ["GET", "OPTIONS"]
-    },
-    {
-      "src": "/(.*)",
-      "dest": "/$1"
-    }
-  ]
+  }
 }
