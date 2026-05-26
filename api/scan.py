@@ -6,13 +6,12 @@ Endpoint: GET /api/scan
 
 from http.server import BaseHTTPRequestHandler
 import json
-import numpy as np
-import pandas as pd
-import yfinance as yf
+import math
+import urllib.request
+import urllib.error
 from datetime import datetime, timedelta
 import time
 
-# ── Universe ─────────────────────────────────────────────
 NIFTY200_SYMBOLS = [
     "RELIANCE","TCS","HDFCBANK","BHARTIARTL","ICICIBANK","INFOSYS","SBIN",
     "HINDUNILVR","ITC","LT","KOTAKBANK","HCLTECH","AXISBANK","BAJFINANCE",
@@ -40,74 +39,97 @@ NIFTY200_SYMBOLS = [
 ]
 
 NIFTY_INDEX = "^NSEI"
-
-# Simple in-memory cache (shared across warm lambda invocations)
 _cache = {"ts": 0, "data": None}
-CACHE_TTL = 15 * 60  # 15 minutes
+CACHE_TTL = 15 * 60
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json,text/html,*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://finance.yahoo.com/",
+}
+
+
+def fetch_prices(ticker, start_ts, end_ts):
+    """Fetch daily close prices via Yahoo Finance v8 chart JSON API."""
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+        f"?period1={start_ts}&period2={end_ts}&interval=1d&events=history"
+    )
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            result = data["chart"]["result"]
+            if not result:
+                return []
+            closes = result[0]["indicators"]["adjclose"][0]["adjclose"]
+            closes = [c for c in closes if c is not None]
+            return closes if len(closes) >= 10 else []
+        except Exception:
+            if attempt == 0:
+                # retry with query2
+                url = url.replace("query1", "query2")
+            else:
+                return []
+    return []
+
+
+def mean(vals):
+    return sum(vals) / len(vals)
+
+
+def stdev(vals):
+    m = mean(vals)
+    return math.sqrt(sum((x - m) ** 2 for x in vals) / len(vals))
+
+
+def log_returns(closes):
+    return [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes)) if closes[i - 1] > 0]
+
+
+def zscore_list(vals):
+    m = mean(vals)
+    sd = stdev(vals)
+    if sd == 0:
+        return [0.0] * len(vals)
+    return [(v - m) / sd for v in vals]
 
 
 def fetch_and_compute():
-    """Core computation: fetch prices → compute scores → return dict."""
     end = datetime.today()
     start = end - timedelta(days=400)
+    start_ts = int(start.timestamp())
+    end_ts   = int(end.timestamp())
 
-    ns_tickers = [s.replace("&", "%26") + ".NS" for s in NIFTY200_SYMBOLS]
-    all_tickers = ns_tickers + [NIFTY_INDEX]
-
-    frames = []
-    batch_size = 40
-    for i in range(0, len(all_tickers), batch_size):
-        batch = all_tickers[i:i + batch_size]
-        try:
-            raw = yf.download(
-                batch,
-                start=start.strftime("%Y-%m-%d"),
-                end=end.strftime("%Y-%m-%d"),
-                interval="1d",
-                auto_adjust=True,
-                progress=False,
-                threads=True,
-            )
-            if "Close" in raw.columns:
-                frames.append(raw["Close"])
-            elif isinstance(raw.columns, pd.MultiIndex):
-                frames.append(raw["Close"])
-            else:
-                frames.append(raw[["Close"]].rename(columns={"Close": batch[0]}))
-        except Exception:
-            pass
-
-    if not frames:
-        raise RuntimeError("No price data downloaded")
-
-    prices = pd.concat(frames, axis=1)
-    rename = {ns: sym for ns, sym in zip(ns_tickers, NIFTY200_SYMBOLS)}
-    prices.rename(columns=rename, inplace=True)
-    prices.dropna(how="all", inplace=True)
-
-    # Momentum scores
-    daily_log = np.log(prices / prices.shift(1))
     results = []
 
     for sym in NIFTY200_SYMBOLS:
-        if sym not in prices.columns:
-            continue
-        col = prices[sym].dropna()
-        if len(col) < 60:
+        ticker = sym.replace("&", "%26") + ".NS"
+        closes = fetch_prices(ticker, start_ts, end_ts)
+        if len(closes) < 60:
             continue
 
-        last_price = float(col.iloc[-1])
+        last_price = closes[-1]
         w6, w12 = 126, 252
 
-        ret6 = mom6 = ret12 = mom12 = np.nan
-        if len(col) >= w6:
-            ret6 = (col.iloc[-1] - col.iloc[-w6]) / col.iloc[-w6]
-            std6 = daily_log[sym].dropna().iloc[-w6:].std()
-            mom6 = ret6 / std6 if std6 > 0 else np.nan
-        if len(col) >= w12:
-            ret12 = (col.iloc[-1] - col.iloc[-w12]) / col.iloc[-w12]
-            std12 = daily_log[sym].dropna().iloc[-w12:].std()
-            mom12 = ret12 / std12 if std12 > 0 else np.nan
+        ret6 = mom6 = ret12 = mom12 = None
+
+        if len(closes) >= w6:
+            ret6 = (closes[-1] - closes[-w6]) / closes[-w6]
+            lr = log_returns(closes[-w6:])
+            sd6 = stdev(lr) if len(lr) > 1 else 0
+            mom6 = ret6 / sd6 if sd6 > 0 else None
+
+        if len(closes) >= w12:
+            ret12 = (closes[-1] - closes[-w12]) / closes[-w12]
+            lr = log_returns(closes[-w12:])
+            sd12 = stdev(lr) if len(lr) > 1 else 0
+            mom12 = ret12 / sd12 if sd12 > 0 else None
+
+        if mom6 is None or mom12 is None:
+            continue
 
         results.append({
             "symbol": sym,
@@ -118,62 +140,83 @@ def fetch_and_compute():
             "mom12_raw": mom12,
         })
 
-    df = pd.DataFrame(results).dropna(subset=["mom6_raw", "mom12_raw"])
+    if not results:
+        raise RuntimeError("No price data fetched — Yahoo Finance may be blocking requests")
 
-    def zscore(s):
-        m, sd = s.mean(), s.std()
-        return (s - m) / sd if sd > 0 else s * 0
+    z6_raw  = zscore_list([r["mom6_raw"]  for r in results])
+    z12_raw = zscore_list([r["mom12_raw"] for r in results])
 
-    df["z6"] = zscore(df["mom6_raw"])
-    df["z12"] = zscore(df["mom12_raw"])
-    df["score"] = (df["z6"] + df["z12"]) / 2
-    df.sort_values("score", ascending=False, inplace=True)
-    df.reset_index(drop=True, inplace=True)
-    df["rank"] = df.index + 1
+    for i, r in enumerate(results):
+        r["z6"]    = z6_raw[i]
+        r["z12"]   = z12_raw[i]
+        r["score"] = (z6_raw[i] + z12_raw[i]) / 2
 
-    # Regime
+    results.sort(key=lambda r: r["score"], reverse=True)
+    for i, r in enumerate(results):
+        r["rank"] = i + 1
+
+    # Nifty regime
     nifty_price = dma200 = None
     is_bull = False
     regime_chart = {}
 
-    if NIFTY_INDEX in prices.columns:
-        nifty = prices[NIFTY_INDEX].dropna()
-        if len(nifty) >= 200:
-            nifty_price = round(float(nifty.iloc[-1]), 0)
-            dma200 = round(float(nifty.iloc[-200:].mean()), 0)
-            is_bull = nifty_price > dma200
-            nifty_1y = nifty.iloc[-252:]
-            dma_series = nifty.rolling(200).mean().iloc[-252:]
-            regime_chart = {
-                "dates": [d.strftime("%d %b '%y") for d in nifty_1y.index],
-                "prices": [round(float(p), 0) for p in nifty_1y.values],
-                "dma": [round(float(p), 0) if not np.isnan(p) else None for p in dma_series.values],
-            }
+    nifty_closes = fetch_prices(NIFTY_INDEX, start_ts, end_ts)
+    if len(nifty_closes) >= 200:
+        nifty_price = round(nifty_closes[-1], 0)
+        dma200      = round(mean(nifty_closes[-200:]), 0)
+        is_bull     = nifty_price > dma200
 
-    # Serialize
+        nifty_1y = nifty_closes[-252:]
+        dma_series = []
+        for i in range(len(nifty_1y)):
+            window_start = len(nifty_closes) - len(nifty_1y) + i - 199
+            if window_start >= 0:
+                dma_series.append(round(mean(nifty_closes[window_start: window_start + 200]), 0))
+            else:
+                dma_series.append(None)
+
+        today = datetime.today()
+        dates = []
+        for i in range(len(nifty_1y)):
+            d = today - timedelta(days=len(nifty_1y) - 1 - i)
+            dates.append(d.strftime("%d %b '%y"))
+
+        regime_chart = {
+            "dates":  dates,
+            "prices": [round(p, 0) for p in nifty_1y],
+            "dma":    dma_series,
+        }
+
+    top10_scores = [r["score"] for r in results if r["rank"] <= 10]
+    top10_avg = round(mean(top10_scores), 3) if top10_scores else 0
+
     rows = []
-    for _, r in df.iterrows():
+    for r in results:
         rows.append({
-            "rank": int(r["rank"]),
-            "symbol": r["symbol"],
+            "rank":       r["rank"],
+            "symbol":     r["symbol"],
             "last_price": r["last_price"],
-            "score": round(float(r["score"]), 3),
-            "z6": round(float(r["z6"]), 3),
-            "z12": round(float(r["z12"]), 3),
-            "ret6": round(float(r["ret6"]) * 100, 2) if not pd.isna(r["ret6"]) else None,
-            "ret12": round(float(r["ret12"]) * 100, 2) if not pd.isna(r["ret12"]) else None,
+            "score":      round(r["score"], 3),
+            "z6":         round(r["z6"], 3),
+            "z12":        round(r["z12"], 3),
+            "ret6":       round(r["ret6"] * 100, 2) if r["ret6"] is not None else None,
+            "ret12":      round(r["ret12"] * 100, 2) if r["ret12"] is not None else None,
         })
 
+    gap_pct = None
+    if nifty_price and dma200 and dma200 != 0:
+        gap_pct = round((nifty_price - dma200) / dma200 * 100, 2)
+
     return {
-        "generated_at": datetime.now().strftime("%d %b %Y, %I:%M %p IST"),
-        "scored_count": len(df),
-        "nifty_price": nifty_price,
-        "dma200": dma200,
-        "is_bull": is_bull,
-        "gap_pct": round((nifty_price - dma200) / dma200 * 100, 2) if (nifty_price and dma200) else None,
-        "top10_avg_score": round(float(df[df["rank"] <= 10]["score"].mean()), 3),
-        "rows": rows,
-        "regime_chart": regime_chart,
+        "generated_at":    datetime.now().strftime("%d %b %Y, %I:%M %p IST"),
+        "scored_count":    len(results),
+        "nifty_price":     nifty_price,
+        "dma200":          dma200,
+        "is_bull":         is_bull,
+        "gap_pct":         gap_pct,
+        "top10_avg_score": top10_avg,
+        "rows":            rows,
+        "regime_chart":    regime_chart,
     }
 
 
@@ -181,7 +224,6 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         global _cache
 
-        # CORS headers
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -193,7 +235,7 @@ class handler(BaseHTTPRequestHandler):
         force = "force" in self.path
 
         if not force and _cache["data"] and (now - _cache["ts"]) < CACHE_TTL:
-            payload = _cache["data"]
+            payload = _cache["data"].copy()
             payload["cached"] = True
             payload["cache_age_seconds"] = int(now - _cache["ts"])
         else:
