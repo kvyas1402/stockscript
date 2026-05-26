@@ -1,0 +1,63 @@
+/*!*****************************************************************************************************************************************************************************************************************************************************************!*\
+  !*** css ./node_modules/next/dist/build/webpack/loaders/css-loader/src/index.js??ruleSet[1].rules[13].oneOf[12].use[2]!./node_modules/next/dist/build/webpack/loaders/postcss-loader/src/index.js??ruleSet[1].rules[13].oneOf[12].use[3]!./src/app/globals.css ***!
+  \*****************************************************************************************************************************************************************************************************************************************************************/
+@import url('https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@400;600;700;800&display=swap');
+
+:root {
+  --bg:       #080b12;
+  --bg2:      #0d1220;
+  --bg3:      #111827;
+  --bg4:      #1a2235;
+  --border:   #1e2d47;
+  --border2:  #243552;
+  --text:     #c8d8f0;
+  --muted:    #4d6a96;
+  --muted2:   #3a5070;
+  --accent:   #1e6fff;
+  --accent2:  #0d4ecc;
+  --green:    #00e5a0;
+  --green-dim:#00b87a;
+  --green-bg: rgba(0,229,160,0.07);
+  --red:      #ff4757;
+  --red-dim:  #cc3344;
+  --red-bg:   rgba(255,71,87,0.07);
+  --gold:     #ffc840;
+  --gold-dim: #cc9e2a;
+  --teal:     #00cfff;
+  --purple:   #8b5cf6;
+  --radius:   8px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: 'Syne', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+/* Subtle grid background */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(30,111,255,0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(30,111,255,0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.mono { font-family: 'Space Mono', monospace; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--bg2); }
+::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted2); }
+

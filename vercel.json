@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "functions": {
+    "api/scan.py": {
+      "runtime": "@vercel/python@4.3.1",
+      "maxDuration": 300,
+      "memory": 1024
+    }
+  },
+  "routes": [
+    {
+      "src": "/api/scan",
+      "dest": "/api/scan.py",
+      "methods": ["GET", "OPTIONS"]
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/$1"
+    }
+  ]
+}
